@@ -1,4 +1,4 @@
-use configparser::ini::Ini;
+use configparser::ini::{Ini, WriteOptions};
 use std::error::Error;
 
 #[test]
@@ -100,6 +100,32 @@ fn non_cs() -> Result<(), Box<dyn Error>> {
     mut_map.clear();
     config2.clear();
     assert_eq!(config.get_map_ref(), config2.get_map_ref());
+
+    config.load("tests/test.ini")?;
+    config.read_and_append("defaultvalues=somenewvalue".to_owned())?;
+    assert_eq!(
+        config.get("default", "defaultvalues").unwrap(),
+        "somenewvalue"
+    );
+    assert_eq!(
+        config.get("topsecret", "KFC").unwrap(),
+        "the secret herb is orega-"
+    );
+
+    let mut config3 = config.clone();
+    let mut_map = config3.get_mut_map();
+    mut_map.clear();
+    config3.load("tests/test.ini")?;
+    config3.load_and_append("tests/test_more.ini")?;
+    assert_eq!(
+        config3.get("default", "defaultvalues").unwrap(),
+        "overwritten"
+    );
+    assert_eq!(config3.get("topsecret", "KFC").unwrap(), "redacted");
+    // spacing -> indented exists in tests/test.ini, but not tests/test_more.ini
+    assert_eq!(config3.get("spacing", "indented").unwrap(), "indented");
+    assert!(!config3.getbool("values", "Bool")?.unwrap());
+
     Ok(())
 }
 
@@ -236,8 +262,175 @@ Float=3.1415
 }
 
 #[test]
+#[cfg(feature = "indexmap")]
+fn pretty_writes_result_is_formatted_correctly() -> Result<(), Box<dyn Error>> {
+    use configparser::ini::IniDefault;
+
+    const OUT_FILE_CONTENTS: &str = "defaultvalues=defaultvalues
+[topsecret]
+KFC=the secret herb is orega-
+Empty string=
+None string
+Password=[in-brackets]
+[Section]
+Key1: Value1
+Key2: this is a haiku
+    spread across separate lines
+    a single value
+Key3: another value
+";
+
+    let mut ini_defaults = IniDefault::default();
+    ini_defaults.case_sensitive = true;
+    ini_defaults.multiline = true;
+    let mut config = Ini::new_from_defaults(ini_defaults);
+    config.read(OUT_FILE_CONTENTS.to_owned())?;
+
+    let mut write_options = WriteOptions::default();
+    write_options.space_around_delimiters = true;
+    write_options.multiline_line_indentation = 2;
+    write_options.blank_lines_between_sections = 1;
+    assert_eq!(
+        config.pretty_writes(&write_options),
+        "defaultvalues = defaultvalues
+
+[topsecret]
+KFC = the secret herb is orega-
+Empty string =
+None string
+Password = [in-brackets]
+
+[Section]
+Key1 = Value1
+Key2 = this is a haiku
+  spread across separate lines
+  a single value
+Key3 = another value
+"
+    );
+
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "indexmap")]
 #[cfg(feature = "async-std")]
-fn async_load_write() -> Result<(), Box<dyn Error>> {
+#[cfg(feature = "tokio")]
+fn pretty_write_result_is_formatted_correctly() -> Result<(), Box<dyn Error>> {
+    use configparser::ini::IniDefault;
+
+    const OUT_FILE_CONTENTS: &str = "defaultvalues=defaultvalues
+[topsecret]
+KFC=the secret herb is orega-
+Empty string=
+None string
+Password=[in-brackets]
+[Section]
+Key1: Value1
+Key2: this is a haiku
+    spread across separate lines
+    a single value
+Key3: another value
+";
+
+    let mut ini_defaults = IniDefault::default();
+    ini_defaults.case_sensitive = true;
+    ini_defaults.multiline = true;
+    let mut config = Ini::new_from_defaults(ini_defaults);
+    config.read(OUT_FILE_CONTENTS.to_owned())?;
+
+    let mut write_options = WriteOptions::default();
+    write_options.space_around_delimiters = true;
+    write_options.multiline_line_indentation = 2;
+    write_options.blank_lines_between_sections = 1;
+    config.pretty_write("pretty_output.ini", &write_options)?;
+
+    let file_contents = std::fs::read_to_string("pretty_output.ini")?;
+    assert_eq!(
+        file_contents,
+        "defaultvalues = defaultvalues
+
+[topsecret]
+KFC = the secret herb is orega-
+Empty string =
+None string
+Password = [in-brackets]
+
+[Section]
+Key1 = Value1
+Key2 = this is a haiku
+  spread across separate lines
+  a single value
+Key3 = another value
+"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+#[cfg(feature = "indexmap")]
+#[cfg(feature = "async-std")]
+#[cfg(feature = "tokio")]
+async fn async_pretty_print_result_is_formatted_correctly() -> Result<(), Box<dyn Error>> {
+    use configparser::ini::IniDefault;
+
+    const OUT_FILE_CONTENTS: &str = "defaultvalues=defaultvalues
+[topsecret]
+KFC=the secret herb is orega-
+Empty string=
+None string
+Password=[in-brackets]
+[Section]
+Key1: Value1
+Key2: this is a haiku
+    spread across separate lines
+    a single value
+Key3: another value
+";
+
+    let mut ini_defaults = IniDefault::default();
+    ini_defaults.case_sensitive = true;
+    ini_defaults.multiline = true;
+    let mut config = Ini::new_from_defaults(ini_defaults);
+    config.read(OUT_FILE_CONTENTS.to_owned())?;
+
+    let mut write_options = WriteOptions::default();
+    write_options.space_around_delimiters = true;
+    write_options.multiline_line_indentation = 2;
+    write_options.blank_lines_between_sections = 1;
+    config
+        .pretty_write_async("pretty_output_async.ini", &write_options)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let file_contents = std::fs::read_to_string("pretty_output_async.ini")?;
+    assert_eq!(
+        file_contents,
+        "defaultvalues = defaultvalues
+
+[topsecret]
+KFC = the secret herb is orega-
+Empty string =
+None string
+Password = [in-brackets]
+
+[Section]
+Key1 = Value1
+Key2 = this is a haiku
+  spread across separate lines
+  a single value
+Key3 = another value
+"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+#[cfg(feature = "async-std")]
+#[cfg(feature = "tokio")]
+async fn async_load_write() -> Result<(), Box<dyn Error>> {
     const OUT_FILE_CONTENTS: &str = "defaultvalues=defaultvalues
     [topsecret]
     KFC = the secret herb is orega-
@@ -260,24 +453,37 @@ fn async_load_write() -> Result<(), Box<dyn Error>> {
     config.read(OUT_FILE_CONTENTS.to_owned())?;
     config.write("output_sync.ini")?;
 
-    async_std::task::block_on::<_, Result<_, String>>(async {
-        let mut config_async = Ini::new();
-        config_async.read(OUT_FILE_CONTENTS.to_owned())?;
-        config_async
-            .write_async("output_async.ini")
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    })?;
+    let mut config_async = Ini::new();
+    config_async.read(OUT_FILE_CONTENTS.to_owned())?;
+    config_async
+        .write_async("output_async.ini")
+        .await
+        .map_err(|e| e.to_string())?;
 
     let mut sync_content = Ini::new();
     sync_content.load("output_sync.ini")?;
 
-    let async_content = async_std::task::block_on::<_, Result<_, String>>(async {
-        let mut async_content = Ini::new();
-        async_content.load_async("output_async.ini").await?;
-        Ok(async_content)
-    })?;
+    let mut async_content = Ini::new();
+    async_content.load_async("output_async.ini").await?;
+
+    assert_eq!(sync_content, async_content);
+
+    Ok(())
+}
+
+#[tokio::test]
+#[cfg(feature = "async-std")]
+#[cfg(feature = "tokio")]
+async fn async_load_and_append() -> Result<(), Box<dyn Error>> {
+    let mut sync_content = Ini::new();
+    sync_content.load("tests/test.ini")?;
+    sync_content.load_and_append("tests/test_more.ini")?;
+
+    let mut async_content = Ini::new();
+    async_content.load_async("tests/test.ini").await?;
+    async_content
+        .load_and_append_async("tests/test_more.ini")
+        .await?;
 
     assert_eq!(sync_content, async_content);
 
