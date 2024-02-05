@@ -5,14 +5,19 @@ use indexmap::IndexMap as Map;
 #[cfg(not(feature = "indexmap"))]
 use std::collections::HashMap as Map;
 
+#[deprecated(
+    since = "3.0.4",
+    note = "async-std runtime has been replaced with tokio"
+)]
 #[cfg(feature = "async-std")]
-use async_std::{fs as async_fs, path::Path as AsyncPath};
+#[cfg(feature = "tokio")]
+use tokio::fs as async_fs;
 
 use std::collections::HashMap;
 use std::convert::AsRef;
+use std::fmt::Write;
 use std::fs;
 use std::path::Path;
-use std::fmt::Write;
 
 ///The `Ini` struct simply contains a nested hashmap of the loaded configuration, the default section header and comment symbols.
 ///## Example
@@ -109,14 +114,14 @@ impl Default for IniDefault {
             boolean_values: [
                 (
                     true,
-                    vec!["true", "yes", "t", "y", "on", "1"]
+                    ["true", "yes", "t", "y", "on", "1"]
                         .iter()
                         .map(|&s| s.to_owned())
                         .collect(),
                 ),
                 (
                     false,
-                    vec!["false", "no", "f", "n", "off", "0"]
+                    ["false", "no", "f", "n", "off", "0"]
                         .iter()
                         .map(|&s| s.to_owned())
                         .collect(),
@@ -126,6 +131,96 @@ impl Default for IniDefault {
             .cloned()
             .collect(),
             case_sensitive: false,
+        }
+    }
+}
+
+/// Use this struct to define formatting options for the `pretty_write` functions.
+#[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct WriteOptions {
+    ///If true then the keys and values will be separated by " = ". In the special case where the value is empty, the
+    ///line ends with " =".
+    ///If false then keys and values will be separated by "=".
+    ///Default is `false`.
+    ///## Example
+    ///```rust
+    ///use configparser::ini::WriteOptions;
+    ///
+    ///let mut write_options = WriteOptions::default();
+    ///assert_eq!(write_options.space_around_delimiters, false);
+    ///```
+    pub space_around_delimiters: bool,
+
+    ///Defines the number of spaces for indentation of for multiline values.
+    ///Default is 4 spaces.
+    ///## Example
+    ///```rust
+    ///use configparser::ini::WriteOptions;
+    ///
+    ///let mut write_options = WriteOptions::default();
+    ///assert_eq!(write_options.multiline_line_indentation, 4);
+    ///```
+    pub multiline_line_indentation: usize,
+
+    ///Defines the number of blank lines between sections.
+    ///Default is 0.
+    ///## Example
+    ///```rust
+    ///use configparser::ini::WriteOptions;
+    ///
+    ///let mut write_options = WriteOptions::default();
+    ///assert_eq!(write_options.blank_lines_between_sections, 0);
+    ///```
+    pub blank_lines_between_sections: usize,
+}
+
+impl Default for WriteOptions {
+    fn default() -> Self {
+        Self {
+            space_around_delimiters: false,
+            multiline_line_indentation: 4,
+            blank_lines_between_sections: 0,
+        }
+    }
+}
+
+impl WriteOptions {
+    ///Creates a new `WriteOptions` object with the default values.
+    ///## Example
+    ///```rust
+    ///use configparser::ini::WriteOptions;
+    ///
+    ///let write_options = WriteOptions::new();
+    ///assert_eq!(write_options.space_around_delimiters, false);
+    ///assert_eq!(write_options.multiline_line_indentation, 4);
+    ///assert_eq!(write_options.blank_lines_between_sections, 0);
+    ///```
+    ///Returns the struct and stores it in the calling variable.
+    pub fn new() -> WriteOptions {
+        WriteOptions::default()
+    }
+
+    ///Creates a new `WriteOptions` object with the given parameters.
+    ///## Example
+    ///```rust
+    ///use configparser::ini::WriteOptions;
+    ///
+    ///let write_options = WriteOptions::new_with_params(true, 2, 1);
+    ///assert_eq!(write_options.space_around_delimiters, true);
+    ///assert_eq!(write_options.multiline_line_indentation, 2);
+    ///assert_eq!(write_options.blank_lines_between_sections, 1);
+    ///```
+    ///Returns the struct and stores it in the calling variable.
+    pub fn new_with_params(
+        space_around_delimiters: bool,
+        multiline_line_indentation: usize,
+        blank_lines_between_sections: usize,
+    ) -> WriteOptions {
+        Self {
+            space_around_delimiters,
+            multiline_line_indentation,
+            blank_lines_between_sections,
         }
     }
 }
@@ -164,7 +259,10 @@ impl Ini {
     ///```
     ///Returns the struct and stores it in the calling variable.
     pub fn new_cs() -> Ini {
-        Ini::new_from_defaults(IniDefault { case_sensitive: true, ..Default::default() })
+        Ini::new_from_defaults(IniDefault {
+            case_sensitive: true,
+            ..Default::default()
+        })
     }
 
     ///Creates a new `Ini` with the given defaults from an existing `IniDefault` object.
@@ -336,6 +434,57 @@ impl Ini {
         Ok(self.map.clone())
     }
 
+    ///Loads a file from a defined path, parses it and applies it to the existing hashmap in our struct.
+    ///While `load()` will clear the existing `Map`, `load_and_append()` applies the new values on top of
+    ///the existing hashmap, preserving previous values.
+    ///## Example
+    ///```rust
+    ///use configparser::ini::Ini;
+    ///
+    ///let mut config = Ini::new();
+    ///config.load("tests/test.ini").unwrap();
+    ///config.load_and_append("tests/sys_cfg.ini").ok();  // we don't have to worry if this doesn't succeed
+    ///config.load_and_append("tests/user_cfg.ini").ok();  // we don't have to worry if this doesn't succeed
+    ///let map = config.get_map().unwrap();
+    /////Then, we can use standard hashmap functions like:
+    ///let values = map.get("values").unwrap();
+    ///```
+    ///Returns `Ok(map)` with a clone of the stored `Map` if no errors are thrown or else `Err(error_string)`.
+    ///Use `get_mut_map()` if you want a mutable reference.
+    pub fn load_and_append<T: AsRef<Path>>(
+        &mut self,
+        path: T,
+    ) -> Result<Map<String, Map<String, Option<String>>>, String> {
+        let loaded = match self.parse(match fs::read_to_string(&path) {
+            Err(why) => {
+                return Err(format!(
+                    "couldn't read {}: {}",
+                    &path.as_ref().display(),
+                    why
+                ))
+            }
+            Ok(s) => s,
+        }) {
+            Err(why) => {
+                return Err(format!(
+                    "couldn't read {}: {}",
+                    &path.as_ref().display(),
+                    why
+                ))
+            }
+            Ok(map) => map,
+        };
+
+        for (section, section_map) in loaded.iter() {
+            self.map
+                .entry(section.clone())
+                .or_default()
+                .extend(section_map.clone());
+        }
+
+        Ok(self.map.clone())
+    }
+
     ///Reads an input string, parses it and puts the hashmap into our struct.
     ///At one time, it only stores one configuration, so each call to `load()` or `read()` will clear the existing `Map`, if present.
     ///## Example
@@ -365,8 +514,54 @@ impl Ini {
         Ok(self.map.clone())
     }
 
-    ///Writes the current configuation to the specified path. If a file is not present, it is automatically created for you, if a file already
-    ///exists, it is truncated and the configuration is written to it.
+    ///Reads an input string, parses it and applies it to the existing hashmap in our struct.
+    ///While `read()` and `load()` will clear the existing `Map`, `read_and_append()` applies the new
+    ///values on top of the existing hashmap, preserving previous values.
+    ///## Example
+    ///```rust
+    ///use configparser::ini::Ini;
+    ///
+    ///let mut config = Ini::new();
+    ///if let Err(why) = config.read(String::from(
+    ///    "[2000s]
+    ///    2020 = bad
+    ///    2023 = better")) {
+    ///    panic!("{}", why);
+    ///};
+    ///if let Err(why) = config.read_and_append(String::from(
+    ///    "[2000s]
+    ///    2020 = terrible")) {
+    ///    panic!("{}", why);
+    ///};
+    ///let map = config.get_map().unwrap();
+    ///let few_years_ago = map["2000s"]["2020"].clone().unwrap();
+    ///let this_year = map["2000s"]["2023"].clone().unwrap();
+    ///assert_eq!(few_years_ago, "terrible"); // value updated!
+    ///assert_eq!(this_year, "better"); // keeps old values!
+    ///```
+    ///Returns `Ok(map)` with a clone of the stored `Map` if no errors are thrown or else `Err(error_string)`.
+    ///Use `get_mut_map()` if you want a mutable reference.
+    pub fn read_and_append(
+        &mut self,
+        input: String,
+    ) -> Result<Map<String, Map<String, Option<String>>>, String> {
+        let loaded = match self.parse(input) {
+            Err(why) => return Err(why),
+            Ok(map) => map,
+        };
+
+        for (section, section_map) in loaded.iter() {
+            self.map
+                .entry(section.clone())
+                .or_default()
+                .extend(section_map.clone());
+        }
+
+        Ok(self.map.clone())
+    }
+
+    ///Writes the current configuation to the specified path using default formatting.
+    ///If a file is not present then it is automatically created for you. If a file already exists then it is overwritten.
     ///## Example
     ///```rust
     ///use configparser::ini::Ini;
@@ -381,11 +576,39 @@ impl Ini {
     ///```
     ///Returns a `std::io::Result<()>` type dependent on whether the write was successful or not.
     pub fn write<T: AsRef<Path>>(&self, path: T) -> std::io::Result<()> {
-        fs::write(path.as_ref(), self.unparse())
+        fs::write(path.as_ref(), self.unparse(&WriteOptions::default()))
     }
 
-    ///Returns a string with the current configuration formatted with valid ini-syntax. This is always safe since the configuration is validated during
-    ///parsing.
+    ///Writes the current configuation to the specified path using the given formatting options.
+    ///If a file is not present then it is automatically created for you. If a file already exists then it is overwritten.
+    ///## Example
+    ///```rust
+    ///use configparser::ini::{Ini, WriteOptions};
+    ///
+    ///fn main() -> std::io::Result<()> {
+    ///  let mut write_options = WriteOptions::default();
+    ///  write_options.space_around_delimiters = true;
+    ///  write_options.multiline_line_indentation = 2;
+    ///  write_options.blank_lines_between_sections = 1;
+    ///
+    ///  let mut config = Ini::new();
+    ///  config.read(String::from(
+    ///    "[2000s]
+    ///    2020 = bad"));
+    ///  config.pretty_write("output.ini", &write_options)
+    ///}
+    ///```
+    ///Returns a `std::io::Result<()>` type dependent on whether the write was successful or not.
+    pub fn pretty_write<T: AsRef<Path>>(
+        &self,
+        path: T,
+        write_options: &WriteOptions,
+    ) -> std::io::Result<()> {
+        fs::write(path.as_ref(), self.unparse(write_options))
+    }
+
+    ///Returns a string with the current configuration formatted with valid ini-syntax using default formatting.
+    ///This is always safe since the configuration is validated during parsing.
     ///## Example
     ///```rust
     ///use configparser::ini::Ini;
@@ -398,31 +621,60 @@ impl Ini {
     ///```
     ///Returns a `String` type contatining the ini-syntax file.
     pub fn writes(&self) -> String {
-        self.unparse()
+        self.unparse(&WriteOptions::default())
+    }
+
+    ///Returns a string with the current configuration formatted with valid ini-syntax using the given formatting options.
+    ///This is always safe since the configuration is validated during parsing.
+    ///## Example
+    ///```rust
+    ///use configparser::ini::{Ini, WriteOptions};
+    ///
+    ///let mut write_options = WriteOptions::default();
+    ///write_options.space_around_delimiters = true;
+    ///write_options.multiline_line_indentation = 2;
+    ///write_options.blank_lines_between_sections = 1;
+    ///
+    ///let mut config = Ini::new();
+    ///config.read(String::from(
+    ///  "[2000s]
+    ///  2020 = bad"));
+    ///let outstring = config.pretty_writes(&write_options);
+    ///```
+    ///Returns a `String` type contatining the ini-syntax file.
+    pub fn pretty_writes(&self, write_options: &WriteOptions) -> String {
+        self.unparse(write_options)
     }
 
     ///Private function that converts the currently stored configuration into a valid ini-syntax string.
-    fn unparse(&self) -> String {
+    fn unparse(&self, write_options: &WriteOptions) -> String {
         // push key/value pairs in outmap to out string.
         fn unparse_key_values(
             out: &mut String,
             outmap: &Map<String, Option<String>>,
             multiline: bool,
+            space_around_delimiters: bool,
+            indent: usize,
         ) {
+            let delimiter = if space_around_delimiters { " = " } else { "=" };
             for (key, val) in outmap.iter() {
                 out.push_str(key);
 
                 if let Some(value) = val {
-                    out.push('=');
+                    if value.is_empty() {
+                        out.push_str(delimiter.trim_end());
+                    } else {
+                        out.push_str(delimiter);
+                    }
 
                     if multiline {
                         let mut lines = value.lines();
 
-                        out.push_str(lines.next().unwrap());
+                        out.push_str(lines.next().unwrap_or_default());
 
                         for line in lines {
                             out.push_str(LINE_ENDING);
-                            out.push_str("    ");
+                            out.push_str(" ".repeat(indent).as_ref());
                             out.push_str(line);
                         }
                     } else {
@@ -434,18 +686,36 @@ impl Ini {
             }
         }
 
+        let line_endings = LINE_ENDING.repeat(write_options.blank_lines_between_sections);
         let mut out = String::new();
 
         if let Some(defaultmap) = self.map.get(&self.default_section) {
-            unparse_key_values(&mut out, defaultmap, self.multiline);
+            unparse_key_values(
+                &mut out,
+                defaultmap,
+                self.multiline,
+                write_options.space_around_delimiters,
+                write_options.multiline_line_indentation,
+            );
         }
 
+        let mut is_first = true;
         for (section, secmap) in self.map.iter() {
+            if !is_first {
+                out.push_str(line_endings.as_ref());
+            }
             if section != &self.default_section {
                 write!(out, "[{}]", section).unwrap();
                 out.push_str(LINE_ENDING);
-                unparse_key_values(&mut out, secmap, self.multiline);
+                unparse_key_values(
+                    &mut out,
+                    secmap,
+                    self.multiline,
+                    write_options.space_around_delimiters,
+                    write_options.multiline_line_indentation,
+                );
             }
+            is_first = false;
         }
         out
     }
@@ -502,7 +772,7 @@ impl Ini {
                     }
                 };
 
-                let valmap = map.entry(section.clone()).or_insert_with(Map::new);
+                let valmap = map.entry(section.clone()).or_default();
 
                 let val = valmap
                     .entry(key.clone())
@@ -521,7 +791,7 @@ impl Ini {
                 continue;
             }
 
-            let valmap = map.entry(section.clone()).or_insert_with(Map::new);
+            let valmap = map.entry(section.clone()).or_default();
 
             match trimmed.find(&self.delimiters[..]) {
                 Some(delimiter) => {
@@ -934,7 +1204,7 @@ impl Ini {
     ///
     ///Returns `Ok(map)` with a clone of the stored `Map` if no errors are thrown or else `Err(error_string)`.
     ///Use `get_mut_map()` if you want a mutable reference.
-    pub async fn load_async<T: AsRef<AsyncPath>>(
+    pub async fn load_async<T: AsRef<Path>>(
         &mut self,
         path: T,
     ) -> Result<Map<String, Map<String, Option<String>>>, String> {
@@ -960,13 +1230,69 @@ impl Ini {
         Ok(self.map.clone())
     }
 
-    ///Writes the current configuation to the specified path asynchronously. If a file is not present, it is automatically created for you, if a file already
+    ///Loads a file from a defined path, parses it and applies it to the existing hashmap in our struct.
+    ///While `load_async()` will clear the existing `Map`, `load_and_append_async()` applies the new values on top
+    ///of the existing hashmap, preserving previous values.
+    ///
+    ///Usage is similar to `load_and_append`, but `.await` must be called after along with the usual async rules.
+    ///
+    ///Returns `Ok(map)` with a clone of the stored `Map` if no errors are thrown or else `Err(error_string)`.
+    ///Use `get_mut_map()` if you want a mutable reference.
+    pub async fn load_and_append_async<T: AsRef<Path>>(
+        &mut self,
+        path: T,
+    ) -> Result<Map<String, Map<String, Option<String>>>, String> {
+        let loaded = match self.parse(match async_fs::read_to_string(&path).await {
+            Err(why) => {
+                return Err(format!(
+                    "couldn't read {}: {}",
+                    &path.as_ref().display(),
+                    why
+                ))
+            }
+            Ok(s) => s,
+        }) {
+            Err(why) => {
+                return Err(format!(
+                    "couldn't read {}: {}",
+                    &path.as_ref().display(),
+                    why
+                ))
+            }
+            Ok(map) => map,
+        };
+
+        for (section, section_map) in loaded.iter() {
+            self.map
+                .entry(section.clone())
+                .or_insert_with(Map::new)
+                .extend(section_map.clone());
+        }
+
+        Ok(self.map.clone())
+    }
+
+    ///Writes the current configuation to the specified path asynchronously using default formatting. If a file is not present, it is automatically created for you, if a file already
     ///exists, it is truncated and the configuration is written to it.
     ///
     ///Usage is the same as `write`, but `.await` must be called after along with the usual async rules.
     ///
     ///Returns a `std::io::Result<()>` type dependent on whether the write was successful or not.
     pub async fn write_async<T: AsRef<Path>>(&self, path: T) -> std::io::Result<()> {
-        async_fs::write(path.as_ref(), self.unparse()).await
+        async_fs::write(path.as_ref(), self.unparse(&WriteOptions::default())).await
+    }
+
+    ///Writes the current configuation to the specified path asynchronously using the given formatting options. If a file is not present, it is automatically created for you, if a file already
+    ///exists, it is truncated and the configuration is written to it.
+    ///
+    ///Usage is the same as `pretty_pretty_write`, but `.await` must be called after along with the usual async rules.
+    ///
+    ///Returns a `std::io::Result<()>` type dependent on whether the write was successful or not.
+    pub async fn pretty_write_async<T: AsRef<Path>>(
+        &self,
+        path: T,
+        write_options: &WriteOptions,
+    ) -> std::io::Result<()> {
+        async_fs::write(path.as_ref(), self.unparse(write_options)).await
     }
 }
